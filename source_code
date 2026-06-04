@@ -1,6 +1,6 @@
 //! 网卡实时速率监控工具
-//! 编译: rustc -O speed.rs -o speed
-//! 用法: ./speed <网卡名>
+//! 编译: rustc -O ifsp.rs -o ifsp
+//! 用法: ./ifsp <网卡名>
 
 use std::env;
 use std::fs;
@@ -65,8 +65,8 @@ fn calc_diff(new: u64, old: u64) -> u64 {
 }
 
 fn print_usage_and_exit(available: &[String]) -> ! {
-    eprintln!("用法: speed <网卡名>");
-    eprintln!("示例: speed eth0");
+    eprintln!("用法: ifsp <网卡名>");
+    eprintln!("示例: ifsp eth0");
     eprintln!("\n可用网卡列表:");
     for iface in available {
         eprintln!("  - {}", iface);
