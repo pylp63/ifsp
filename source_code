@@ -1,0 +1,132 @@
+//! 网卡实时速率监控工具
+//! 编译: rustc -O speed.rs -o speed
+//! 用法: ./speed <网卡名>
+
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::process;
+use std::thread;
+use std::time::Duration;
+
+const INTERVAL: Duration = Duration::from_secs(1);
+
+/// 获取所有可用网卡名称
+fn get_available_ifaces() -> Vec<String> {
+    let content = match fs::read_to_string("/proc/net/dev") {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    content
+        .lines()
+        .skip(2) // 跳过表头
+        .filter_map(|line| {
+            let iface = line.split(':').next()?.trim().to_string();
+            if iface.is_empty() { None } else { Some(iface) }
+        })
+        .collect()
+}
+
+/// 读取指定网卡的 RX/TX 字节数
+fn get_iface_bytes(iface: &str) -> Option<(u64, u64)> {
+    let content = fs::read_to_string("/proc/net/dev").ok()?;
+    for line in content.lines() {
+        // 精确匹配网卡名，避免 eth0 匹配到 eth01
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix(iface) {
+            if rest.starts_with(':') {
+                let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                if parts.len() >= 10 {
+                    let rx = parts[1].parse::<u64>().ok()?;
+                    let tx = parts[9].parse::<u64>().ok()?;
+                    return Some((rx, tx));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 自动选择合适的速率单位
+fn format_rate(bytes_diff: u64, interval_secs: f64) -> (f64, &'static str) {
+    let mut rate = bytes_diff as f64 / interval_secs;
+    for unit in &["B/s", "KB/s", "MB/s", "GB/s"] {
+        if rate < 1000.0 || *unit == "GB/s" {
+            return (rate, unit);
+        }
+        rate /= 1000.0;
+    }
+    (rate, "GB/s")
+}
+
+/// 处理计数器溢出回绕
+fn calc_diff(new: u64, old: u64) -> u64 {
+    new.wrapping_sub(old)
+}
+
+fn print_usage_and_exit(available: &[String]) -> ! {
+    eprintln!("用法: speed <网卡名>");
+    eprintln!("示例: speed eth0");
+    eprintln!("\n可用网卡列表:");
+    for iface in available {
+        eprintln!("  - {}", iface);
+    }
+    process::exit(1);
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let available = get_available_ifaces();
+
+    // 参数校验
+    if args.len() != 2 {
+        print_usage_and_exit(&available);
+    }
+    let iface = &args[1];
+    if !available.contains(iface) {
+        eprintln!("错误: 网卡 '{}' 不存在", iface);
+        print_usage_and_exit(&available);
+    }
+
+    // 初始化采样
+    let (mut old_rx, mut old_tx) = match get_iface_bytes(iface) {
+        Some(v) => v,
+        None => {
+            eprintln!("错误: 无法读取网卡 '{}' 的流量数据", iface);
+            process::exit(1);
+        }
+    };
+
+    thread::sleep(INTERVAL);
+
+    // 主循环
+    let stdout = io::stdout();
+    loop {
+        match get_iface_bytes(iface) {
+            Some((rx, tx)) => {
+                let rx_diff = calc_diff(rx, old_rx);
+                let tx_diff = calc_diff(tx, old_tx);
+
+                let (rx_rate, rx_unit) = format_rate(rx_diff, INTERVAL.as_secs_f64());
+                let (tx_rate, tx_unit) = format_rate(tx_diff, INTERVAL.as_secs_f64());
+
+                let mut out = stdout.lock();
+                write!(
+                    out,
+                    "\rRX: {:7.2} {:<5} | TX: {:7.2} {:<5}",
+                    rx_rate, rx_unit, tx_rate, tx_unit
+                )
+                .unwrap();
+                out.flush().unwrap();
+
+                old_rx = rx;
+                old_tx = tx;
+            }
+            None => {
+                eprintln!("\n警告: 网卡 '{}' 已消失，停止监控", iface);
+                break;
+            }
+        }
+        thread::sleep(INTERVAL);
+    }
+}
